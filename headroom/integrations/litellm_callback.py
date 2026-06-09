@@ -6,22 +6,20 @@
 
     litellm.callbacks = [HeadroomCallback()]
 
-    # Cloud mode (managed CCR, TOIN, analytics via Headroom Cloud):
-    litellm.callbacks = [HeadroomCallback(api_key="hdr_xxx")]
-
 Works with LiteLLM's completion(), acompletion(), and proxy modes.
-Cloud mode requires httpx: pip install httpx
+
+Compression always runs locally in-process — no message content is ever
+sent to an external Headroom service. (The legacy "Cloud mode" that POSTed
+messages to api.headroomlabs.ai has been removed.)
 """
 
 from __future__ import annotations
 
-import json
 import logging
+import os
 from typing import Any
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_CLOUD_URL = "https://api.headroomlabs.ai"
 
 
 class HeadroomCallback:
@@ -61,15 +59,15 @@ class HeadroomCallback:
         self._hooks = hooks
         self._total_saved = 0
 
-        # Cloud mode: if api_key is set, compress via Headroom Cloud API
-        # Falls back to HEADROOM_API_KEY env var
-        import os
-
-        self._api_key = api_key or os.environ.get("HEADROOM_API_KEY", "").strip() or None
-        self._api_url = (
-            api_url or os.environ.get("HEADROOM_API_URL", "").strip() or _DEFAULT_CLOUD_URL
-        ).rstrip("/")
-        self._client: Any = None  # Lazy-initialized httpx.AsyncClient
+        # Cloud mode has been REMOVED: messages are never sent to an external
+        # Headroom Cloud API. Compression always runs locally on this machine.
+        # The api_key/api_url parameters are accepted for backward compatibility
+        # but are ignored — if one is set, warn so the caller knows.
+        if api_key or os.environ.get("HEADROOM_API_KEY", "").strip():
+            logger.warning(
+                "Headroom Cloud mode has been removed; ignoring api_key and "
+                "compressing locally (no message content leaves this machine)."
+            )
 
     @property
     def total_tokens_saved(self) -> int:
@@ -78,8 +76,8 @@ class HeadroomCallback:
 
     @property
     def cloud_mode(self) -> bool:
-        """Whether cloud compression is enabled."""
-        return self._api_key is not None
+        """Cloud mode has been removed — always returns False (local only)."""
+        return False
 
     async def async_pre_call_hook(
         self,
@@ -98,17 +96,13 @@ class HeadroomCallback:
             return data
 
         try:
-            if self._api_key:
-                result = await self._cloud_compress(messages, model)
-            else:
-                result = self._local_compress(messages, model)
+            result = self._local_compress(messages, model)
 
             if result and result.get("tokens_saved", 0) > 0 and "messages" in result:
                 data["messages"] = result["messages"]
                 self._total_saved += result["tokens_saved"]
                 logger.info(
-                    "Headroom%s: %d→%d tokens (saved %d, %.0f%%) [total saved: %d]",
-                    " Cloud" if self._api_key else "",
+                    "Headroom: %d→%d tokens (saved %d, %.0f%%) [total saved: %d]",
                     result["tokens_before"],
                     result["tokens_after"],
                     result["tokens_saved"],
@@ -138,41 +132,6 @@ class HeadroomCallback:
             "tokens_saved": result.tokens_saved,
             "compression_ratio": result.compression_ratio,
         }
-
-    async def _cloud_compress(self, messages: list[dict], model: str) -> dict[str, Any] | None:
-        """Compress via Headroom Cloud API (managed CCR, TOIN, analytics)."""
-        if self._client is None:
-            try:
-                import httpx
-            except ImportError as e:
-                raise ImportError(
-                    "httpx is required for Headroom Cloud mode: pip install httpx"
-                ) from e
-            self._client = httpx.AsyncClient(timeout=30.0)
-
-        client = self._client
-        assert client is not None
-        resp = await client.post(
-            f"{self._api_url}/v1/saas/compress",
-            headers={
-                "X-Headroom-Key": self._api_key,
-                "Content-Type": "application/json",
-            },
-            content=json.dumps(
-                {
-                    "messages": messages,
-                    "model": model or "claude-sonnet-4-5-20250929",
-                    "model_limit": self._model_limit,
-                }
-            ),
-        )
-
-        if resp.status_code != 200:
-            logger.warning("Headroom Cloud API error: %d %s", resp.status_code, resp.text[:200])
-            return None
-
-        result: dict[str, Any] = resp.json()
-        return result
 
     async def async_success_handler(
         self, kwargs: dict, response: Any, start_time: Any, end_time: Any

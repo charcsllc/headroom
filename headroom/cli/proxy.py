@@ -780,16 +780,11 @@ Memory (Multi-Provider):
             "  Stateless:    YES (no filesystem writes — memory, logs, TOIN disabled)\n"
         )
 
-    from headroom.telemetry.beacon import is_telemetry_enabled
-
-    # Build telemetry section for the startup banner
-    if is_telemetry_enabled():
-        telemetry_line = (
-            "  Telemetry:    ENABLED (anonymous aggregate stats)\n"
-            "                Disable: HEADROOM_TELEMETRY=off or headroom proxy --no-telemetry"
-        )
-    else:
-        telemetry_line = "  Telemetry:    DISABLED"
+    # Build telemetry section for the startup banner.
+    # Network telemetry has been removed: nothing is ever shipped off-machine.
+    telemetry_line = (
+        "  Telemetry:    DISABLED (network telemetry removed — no data leaves your machine)"
+    )
 
     # Discover proxy extensions (third-party packages registered via the
     # `headroom.proxy_extension` entry-point group). Surfaced in the banner

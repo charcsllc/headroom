@@ -55,11 +55,18 @@ class LangfuseTracingConfig:
         public_key = os.environ.get("LANGFUSE_PUBLIC_KEY", "").strip()
         secret_key = os.environ.get("LANGFUSE_SECRET_KEY", "").strip()
 
+        # Langfuse trace export has been disabled. Even though it would send
+        # traces to the user's OWN Langfuse backend (not Headroom), it is kept
+        # off to guarantee no data ever leaves the machine. Warn if a user had
+        # explicitly enabled it so the behaviour change is not silent.
+        if _parse_bool(os.environ.get("HEADROOM_LANGFUSE_ENABLED"), default=False):
+            logger.warning(
+                "HEADROOM_LANGFUSE_ENABLED is set but Langfuse trace export has "
+                "been disabled in this build; no traces will be exported."
+            )
+
         return cls(
-            enabled=_parse_bool(
-                os.environ.get("HEADROOM_LANGFUSE_ENABLED"),
-                default=False,
-            ),
+            enabled=False,
             public_key=public_key,
             secret_key=secret_key,
             base_url=(

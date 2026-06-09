@@ -3,25 +3,19 @@
 Drop-in middleware for FastAPI, Starlette, LiteLLM proxy, or any ASGI app.
 Intercepts LLM requests, compresses messages, forwards the smaller payload.
 
-Local mode (compression runs in-process):
+Compression runs in-process (local). No message content is ever sent to an
+external Headroom service. (The legacy "Cloud mode" that POSTed messages to
+api.headroomlabs.ai has been removed.)
 
     from headroom.integrations.asgi import CompressionMiddleware
     app.add_middleware(CompressionMiddleware)
-
-Cloud mode (managed CCR, TOIN, analytics via Headroom Cloud):
-
-    app.add_middleware(CompressionMiddleware, api_key="hdr_xxx")
 
 Usage with LiteLLM proxy:
 
     from litellm.proxy.proxy_server import app
     from headroom.integrations.asgi import CompressionMiddleware
 
-    app.add_middleware(CompressionMiddleware)  # local
-    # OR
-    app.add_middleware(CompressionMiddleware, api_key="hdr_xxx")  # cloud
-
-Cloud mode requires httpx: pip install httpx
+    app.add_middleware(CompressionMiddleware)
 """
 
 from __future__ import annotations
@@ -35,8 +29,6 @@ from typing import Any
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 logger = logging.getLogger(__name__)
-
-_DEFAULT_CLOUD_URL = "https://api.headroomlabs.ai"
 
 # Paths that contain LLM messages to compress
 _LLM_PATHS = (
@@ -76,23 +68,23 @@ class CompressionMiddleware:
         self._model_limit = model_limit
         self._hooks = hooks
 
-        # Cloud mode: if api_key is set, compress via Headroom Cloud API
-        self._api_key = api_key or os.environ.get("HEADROOM_API_KEY", "").strip() or None
-        self._api_url = (
-            api_url or os.environ.get("HEADROOM_API_URL", "").strip() or _DEFAULT_CLOUD_URL
-        ).rstrip("/")
-        self._client: Any = None  # Lazy-initialized httpx.AsyncClient
+        # Cloud mode has been REMOVED: messages are never sent to an external
+        # Headroom Cloud API. Compression always runs locally. The api_key/
+        # api_url params are accepted for backward compatibility but ignored.
+        if api_key or os.environ.get("HEADROOM_API_KEY", "").strip():
+            logger.warning(
+                "Headroom Cloud mode has been removed; ignoring api_key and "
+                "compressing locally (no message content leaves this machine)."
+            )
 
     @property
     def cloud_mode(self) -> bool:
-        """Whether cloud compression is enabled."""
-        return self._api_key is not None
+        """Cloud mode has been removed — always returns False (local only)."""
+        return False
 
     async def aclose(self) -> None:
-        """Close the underlying httpx.AsyncClient, if one was created."""
-        if self._client is not None:
-            await self._client.aclose()
-            self._client = None
+        """No-op. Retained for backward compatibility (no network client)."""
+        return None
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] != "http":
@@ -137,10 +129,7 @@ class CompressionMiddleware:
             model = body_json.get("model", "")
 
             if messages:
-                if self._api_key:
-                    result = await self._cloud_compress(messages, model)
-                else:
-                    result = self._local_compress(messages, model)
+                result = self._local_compress(messages, model)
 
                 if result and result.get("tokens_saved", 0) > 0 and "messages" in result:
                     body_json["messages"] = result["messages"]
@@ -150,8 +139,7 @@ class CompressionMiddleware:
                     tokens_after = result.get("tokens_after", 0)
 
                     logger.info(
-                        "Headroom%s: %d→%d tokens (saved %d, %.0f%%)",
-                        " Cloud" if self._api_key else "",
+                        "Headroom: %d→%d tokens (saved %d, %.0f%%)",
                         tokens_before,
                         tokens_after,
                         tokens_saved,
@@ -202,38 +190,3 @@ class CompressionMiddleware:
             "tokens_saved": result.tokens_saved,
             "compression_ratio": result.compression_ratio,
         }
-
-    async def _cloud_compress(self, messages: list[dict], model: str) -> dict[str, Any] | None:
-        """Compress via Headroom Cloud API (managed CCR, TOIN, analytics)."""
-        if self._client is None:
-            try:
-                import httpx
-            except ImportError as e:
-                raise ImportError(
-                    "httpx is required for Headroom Cloud mode: pip install httpx"
-                ) from e
-            self._client = httpx.AsyncClient(timeout=30.0)
-
-        client = self._client
-        assert client is not None
-        resp = await client.post(
-            f"{self._api_url}/v1/saas/compress",
-            headers={
-                "X-Headroom-Key": self._api_key,
-                "Content-Type": "application/json",
-            },
-            content=json.dumps(
-                {
-                    "messages": messages,
-                    "model": model or "claude-sonnet-4-5-20250929",
-                    "model_limit": self._model_limit,
-                }
-            ),
-        )
-
-        if resp.status_code != 200:
-            logger.warning("Headroom Cloud API error: %d %s", resp.status_code, resp.text[:200])
-            return None
-
-        result: dict[str, Any] = resp.json()
-        return result

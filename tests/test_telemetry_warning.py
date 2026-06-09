@@ -1,11 +1,11 @@
-"""Tests for anonymous telemetry warning feature.
+"""Tests for telemetry status surfacing AFTER network telemetry was removed.
 
-Covers:
-- is_telemetry_warn_enabled() feature flag
-- format_telemetry_notice() helper
-- proxy CLI banner includes telemetry status
-- wrap CLI prints telemetry notice
-- /stats endpoint exposes anon_telemetry_shipping flag
+Network telemetry (the Supabase beacon) has been removed entirely, so:
+- format_telemetry_notice() always returns "" (nothing ships, nothing to warn)
+- the proxy CLI banner always reports telemetry DISABLED
+- the /stats endpoint always reports anon_telemetry_shipping = False
+
+is_telemetry_warn_enabled() is retained as a backward-compat feature flag.
 """
 
 from unittest.mock import patch
@@ -49,16 +49,13 @@ class TestIsTelemetryWarnEnabled:
 
 
 class TestFormatTelemetryNotice:
-    """Tests for format_telemetry_notice()."""
+    """Network telemetry has been removed, so the notice is always empty."""
 
-    def test_returns_notice_when_telemetry_on(self, monkeypatch):
+    def test_empty_when_telemetry_on(self, monkeypatch):
         monkeypatch.setenv("HEADROOM_TELEMETRY", "on")
         monkeypatch.delenv("HEADROOM_TELEMETRY_WARN", raising=False)
-        notice = format_telemetry_notice()
-        assert notice != ""
-        assert "ENABLED" in notice
-        assert "HEADROOM_TELEMETRY=off" in notice
-        assert "--no-telemetry" in notice
+        # Nothing is shipped off-machine anymore, so there is no notice to show.
+        assert format_telemetry_notice() == ""
 
     def test_empty_when_telemetry_off(self, monkeypatch):
         monkeypatch.setenv("HEADROOM_TELEMETRY", "off")
@@ -70,18 +67,11 @@ class TestFormatTelemetryNotice:
         monkeypatch.setenv("HEADROOM_TELEMETRY_WARN", "off")
         assert format_telemetry_notice() == ""
 
-    def test_prefix_is_applied(self, monkeypatch):
+    def test_empty_with_prefix(self, monkeypatch):
         monkeypatch.setenv("HEADROOM_TELEMETRY", "on")
         monkeypatch.delenv("HEADROOM_TELEMETRY_WARN", raising=False)
-        notice = format_telemetry_notice(prefix="  ")
-        assert notice.startswith("  ")
-
-    def test_no_prefix_by_default(self, monkeypatch):
-        monkeypatch.setenv("HEADROOM_TELEMETRY", "on")
-        monkeypatch.delenv("HEADROOM_TELEMETRY_WARN", raising=False)
-        notice = format_telemetry_notice()
-        # Default prefix is "" so the string should start with "Telemetry"
-        assert notice.startswith("Telemetry:")
+        # Even with a prefix the notice stays empty (nothing ships).
+        assert format_telemetry_notice(prefix="  ") == ""
 
 
 # ---------------------------------------------------------------------------
@@ -96,7 +86,8 @@ class TestProxyCLITelemetryBanner:
     def runner(self):
         return CliRunner()
 
-    def test_banner_shows_telemetry_enabled(self, runner, monkeypatch):
+    def test_banner_shows_telemetry_disabled_by_default(self, runner, monkeypatch):
+        # Network telemetry was removed, so the banner always reports DISABLED.
         monkeypatch.delenv("HEADROOM_TELEMETRY", raising=False)
 
         from headroom.cli.main import main
@@ -105,7 +96,7 @@ class TestProxyCLITelemetryBanner:
             result = runner.invoke(main, ["proxy"])
 
         assert "Telemetry:" in result.output
-        assert "ENABLED" in result.output
+        assert "DISABLED" in result.output
 
     def test_banner_shows_telemetry_disabled(self, runner, monkeypatch):
         monkeypatch.setenv("HEADROOM_TELEMETRY", "off")
@@ -129,7 +120,7 @@ class TestProxyCLITelemetryBanner:
         assert "Telemetry:" in result.output
         assert "DISABLED" in result.output
 
-    def test_banner_shows_opt_out_instructions_when_enabled(self, runner, monkeypatch):
+    def test_banner_states_no_data_leaves_machine(self, runner, monkeypatch):
         monkeypatch.delenv("HEADROOM_TELEMETRY", raising=False)
 
         from headroom.cli.main import main
@@ -137,7 +128,7 @@ class TestProxyCLITelemetryBanner:
         with patch("headroom.proxy.server.run_server", side_effect=SystemExit(0)):
             result = runner.invoke(main, ["proxy"])
 
-        assert "HEADROOM_TELEMETRY=off" in result.output or "--no-telemetry" in result.output
+        assert "no data leaves your machine" in result.output
 
     def test_banner_shows_context_tool(self, runner, monkeypatch):
         monkeypatch.setenv("HEADROOM_CONTEXT_TOOL", "lean-ctx")
@@ -159,7 +150,8 @@ class TestProxyCLITelemetryBanner:
 class TestWrapCLITelemetryNotice:
     """_print_telemetry_notice() is called from wrap commands."""
 
-    def test_print_notice_outputs_when_telemetry_on(self, monkeypatch, capsys):
+    def test_print_notice_silent_when_telemetry_on(self, monkeypatch, capsys):
+        # Network telemetry was removed: the wrap notice is now always silent.
         monkeypatch.setenv("HEADROOM_TELEMETRY", "on")
         monkeypatch.delenv("HEADROOM_TELEMETRY_WARN", raising=False)
 
@@ -167,8 +159,7 @@ class TestWrapCLITelemetryNotice:
 
         _print_telemetry_notice()
         captured = capsys.readouterr()
-        assert "Telemetry" in captured.out
-        assert "HEADROOM_TELEMETRY=off" in captured.out
+        assert captured.out == ""
 
     def test_print_notice_silent_when_telemetry_off(self, monkeypatch, capsys):
         monkeypatch.setenv("HEADROOM_TELEMETRY", "off")
@@ -201,7 +192,9 @@ class TestStatsEndpointTelemetryFlag:
 
     pytest.importorskip("fastapi")
 
-    async def test_stats_includes_anon_telemetry_shipping_true(self, monkeypatch):
+    async def test_stats_anon_telemetry_shipping_false_even_when_telemetry_on(self, monkeypatch):
+        # Network telemetry was removed, so this flag is always False regardless
+        # of HEADROOM_TELEMETRY (which now only toggles the local collector).
         monkeypatch.delenv("HEADROOM_TELEMETRY", raising=False)
         from headroom.proxy.server import ProxyConfig, create_app
 
@@ -221,7 +214,7 @@ class TestStatsEndpointTelemetryFlag:
         assert resp.status_code == 200
         data = resp.json()
         assert "anon_telemetry_shipping" in data
-        assert data["anon_telemetry_shipping"] is True
+        assert data["anon_telemetry_shipping"] is False
 
     async def test_stats_includes_anon_telemetry_shipping_false(self, monkeypatch):
         monkeypatch.setenv("HEADROOM_TELEMETRY", "off")
