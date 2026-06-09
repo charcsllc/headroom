@@ -168,15 +168,6 @@ from headroom.transforms import (
 AnyLLMBackend: Any = None
 LiteLLMBackend: Any = None
 
-fcntl: Any = None
-try:
-    import fcntl as _fcntl
-
-    fcntl = _fcntl
-    HAS_FCNTL = True
-except ImportError:
-    HAS_FCNTL = False
-
 _build_prefix_cache_stats = build_prefix_cache_stats
 _build_session_summary = build_session_summary
 _merge_cost_stats = merge_cost_stats
@@ -663,16 +654,11 @@ class HeadroomProxy(
                     "hint=bridge_syncs_only_the_legacy_DB_today_per-project_bridge_follow-up_planned"
                 )
 
-        # Usage Reporter (license validation + phone-home for managed/enterprise)
-        self.usage_reporter: UsageReporter | None = None
-        if config.license_key:
-            from headroom.telemetry.reporter import UsageReporter
-
-            self.usage_reporter = UsageReporter(
-                license_key=config.license_key,
-                cloud_url=config.license_cloud_url,
-                report_interval=config.license_report_interval,
-            )
+        # Usage Reporter removed: the license validation + phone-home to the
+        # Headroom cloud no longer exists. The attribute is kept as None so the
+        # compression-decision gating (which treats None as "license allows")
+        # and the handlers' ``self.usage_reporter`` references keep working.
+        self.usage_reporter = None
 
         # Traffic Learner (live pattern extraction from proxy traffic)
         # Only activates with --learn flag; requires --memory for backend
@@ -1086,14 +1072,14 @@ class HeadroomProxy(
                 "(set GITHUB_TOKEN or GITHUB_COPILOT_GITHUB_TOKEN to enable)"
             )
 
-        # Log anonymous telemetry status so operators can see it in the log stream
-        if is_telemetry_enabled():
-            logger.info(
-                "Anonymous telemetry: ENABLED (aggregate stats only — no prompts or content). "
-                "Opt out: HEADROOM_TELEMETRY=off or --no-telemetry"
-            )
-        else:
-            logger.info("Anonymous telemetry: DISABLED")
+        # Network telemetry has been removed — nothing is ever shipped off the
+        # machine. The only remaining "telemetry" is the local, on-device
+        # collector (TOIN compression hints) controlled by HEADROOM_TELEMETRY.
+        logger.info(
+            "Network telemetry: REMOVED (no data leaves this machine). "
+            "Local collector: %s (HEADROOM_TELEMETRY=off to disable).",
+            "ENABLED" if is_telemetry_enabled() else "DISABLED",
+        )
 
         self.pipeline_extensions.emit(
             PipelineStage.POST_START,
@@ -1388,64 +1374,7 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
     config = config or ProxyConfig()
     proxy = HeadroomProxy(config)
 
-    # Telemetry beacon (anonymous aggregate stats).
-    # With uvicorn workers > 1, each worker runs the lifespan independently.
-    # We must ensure only ONE beacon runs across all workers — otherwise each
-    # worker creates its own beacon, spamming the telemetry table with N rows
-    # per cycle instead of 1 (all reading the same /stats from the same port).
-    #
-    # Strategy: use a file lock to ensure only the first worker starts the
-    # beacon. Other workers see the lock and skip.
-    from headroom.telemetry.beacon import TelemetryBeacon
-
-    _beacon = TelemetryBeacon(
-        port=config.port if hasattr(config, "port") else 8787,
-        sdk=os.environ.get("HEADROOM_SDK", "proxy").strip() or "proxy",
-        backend=config.backend if hasattr(config, "backend") else "anthropic",
-    )
-    from headroom import paths as _hr_paths
-
-    _beacon_lock_path = _hr_paths.beacon_lock_path(config.port)
-    _beacon_lock_fd: list = [None]  # mutable holder for the lock file descriptor
-    _beacon_is_owner: list = [False]
-
-    def _try_acquire_beacon_lock() -> bool:
-        """Try to acquire the beacon file lock (non-blocking).
-
-        Returns True if this process is the beacon owner.
-        """
-        if not HAS_FCNTL:
-            return True
-
-        fd = None
-        try:
-            _beacon_lock_path.parent.mkdir(parents=True, exist_ok=True)
-            fd = open(_beacon_lock_path, "w")  # noqa: SIM115
-            fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
-            fd.write(str(os.getpid()))
-            fd.flush()
-            _beacon_lock_fd[0] = fd
-            return True
-        except OSError:
-            if fd is not None:
-                fd.close()
-            return False
-
-    def _release_beacon_lock() -> None:
-        """Release the beacon file lock."""
-        fd = _beacon_lock_fd[0]
-        if fd:
-            try:
-                if HAS_FCNTL:
-                    fcntl.flock(fd, fcntl.LOCK_UN)
-                fd.close()
-            except Exception:
-                pass
-            _beacon_lock_fd[0] = None
-        try:
-            _beacon_lock_path.unlink(missing_ok=True)
-        except Exception:
-            pass
+    # Network telemetry beacon removed — nothing is shipped off-machine.
 
     @asynccontextmanager
     async def lifespan(app: FastAPI):  # type: ignore[no-untyped-def]
@@ -1475,17 +1404,8 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
                 # Startup
                 await proxy.startup()
                 asyncio.create_task(_log_toin_stats_periodically())
-                if proxy.usage_reporter:
-                    await proxy.usage_reporter.start(proxy)
                 if proxy.traffic_learner:
                     await proxy.traffic_learner.start()
-
-                # Only start beacon if we acquire the lock (first worker wins)
-                _beacon_is_owner[0] = _try_acquire_beacon_lock()
-                if _beacon_is_owner[0]:
-                    await _beacon.start()
-                else:
-                    logger.debug("Beacon: skipping (another worker owns the lock)")
 
                 app.state.ready = True
                 yield
@@ -1495,11 +1415,6 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
         finally:
             app.state.ready = False
             # Shutdown
-            if _beacon_is_owner[0]:
-                await _beacon.stop()
-                _release_beacon_lock()
-            if proxy.usage_reporter:
-                await proxy.usage_reporter.stop()
             if proxy.traffic_learner:
                 await proxy.traffic_learner.stop()
             if proxy.code_graph_watcher:
@@ -2246,7 +2161,8 @@ def create_app(config: ProxyConfig | None = None) -> FastAPI:
                 "ccr_retrievals": compression_stats.get("total_retrievals", 0),
             },
             "compression_cache": compression_cache_stats,
-            "anon_telemetry_shipping": is_telemetry_enabled(),
+            # Network telemetry was removed — nothing is ever shipped off-machine.
+            "anon_telemetry_shipping": False,
             "telemetry": {
                 "enabled": telemetry_stats.get("enabled", False),
                 "total_compressions": telemetry_stats.get("total_compressions", 0),

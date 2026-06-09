@@ -1,19 +1,21 @@
-"""Telemetry module for building the data flywheel.
+"""Telemetry module — LOCAL ONLY, nothing is ever shipped off the machine.
 
-This module collects PRIVACY-PRESERVING statistics about compression patterns
-to enable cross-user learning and improve compression over time.
+The remote network beacon (which used to POST anonymous aggregate stats to a
+Supabase endpoint) has been REMOVED. This module now only maintains an
+on-device collector under ``~/.headroom`` used for local compression hints
+(TOIN). No data leaves your machine.
 
-What we collect (anonymized):
+What the local collector records (anonymized, on disk only):
 - Tool output structure patterns (field types, not values)
 - Compression decisions and ratios
 - Retrieval patterns (rate, type, not content)
 - Strategy effectiveness
 
-What we DON'T collect:
+What it never records:
 - Actual data values
 - User identifiers
 - Queries or search terms
-- File paths or tool names (unless opted in)
+- File paths or tool names
 
 Usage:
     from headroom.telemetry import get_telemetry_collector

@@ -99,8 +99,18 @@ class OTelMetricsConfig:
             )
             exporter_raw = "otlp_http"
 
+        # OpenTelemetry metric export has been disabled. Even though it would
+        # export to the user's OWN OTLP endpoint (not Headroom), it is kept off
+        # to guarantee no data ever leaves the machine. Warn if a user had
+        # explicitly enabled it so the behaviour change is not silent.
+        if _parse_bool(os.environ.get("HEADROOM_OTEL_METRICS_ENABLED"), default=False):
+            logger.warning(
+                "HEADROOM_OTEL_METRICS_ENABLED is set but OTel metric export has "
+                "been disabled in this build; no metrics will be exported."
+            )
+
         return cls(
-            enabled=_parse_bool(os.environ.get("HEADROOM_OTEL_METRICS_ENABLED"), default=False),
+            enabled=False,
             service_name=os.environ.get("HEADROOM_OTEL_SERVICE_NAME", default_service_name).strip()
             or default_service_name,
             exporter=exporter_raw,  # type: ignore[arg-type]
